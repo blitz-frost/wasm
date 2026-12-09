@@ -101,9 +101,8 @@ func (x *Channel) ErrorHandle(fn func(error)) {
 func (x *Channel) InputChain(dst func(wasm.Bytes)) {
 	exec := func(this wasm.Value, args []wasm.Value) (wasm.Any, error) {
 		// this is an ArrayBuffer by default, unless the channel's binaryType property is changed
-		data := args[0].Get("data")
-		b := wasm.View(data)
-		dst(b)
+		data := wasm.Buffer(args[0].Get("data"))
+		dst(data.View())
 		return nil, nil
 	}
 	x._messageFn.Remake(exec)

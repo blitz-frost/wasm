@@ -47,23 +47,10 @@ const (
 	Video Kind = "video"
 )
 
-type Buffer struct {
-	v wasm.Object
+type Buffer wasm.Object
 
-	n     int        // js array length
-	array wasm.Bytes // copy to JS without repeated allocation
-}
-
-func (x *Buffer) Write(b []byte) error {
-	if len(b) > x.n {
-		x.array = wasm.BytesMake(len(b), len(b))
-	}
-
-	slice := x.array.Slice(0, len(b))
-	slice.CopyFrom(b)
-	x.v.CallRaw("appendBuffer", slice.Value())
-
-	return nil
+func (x Buffer) Append(b wasm.Bytes) {
+	wasm.Object(x).CallRaw("appendBuffer", b.Value())
 }
 
 type Device struct {
@@ -314,19 +301,17 @@ type Source struct {
 	openFn  wasm.DynamicFunction
 }
 
-func SourceMake() *Source {
+func SourceMake() Source {
 	v := source.NewRaw()
-	return &Source{
+	return Source{
 		v: v,
 	}
 }
 
-func (x *Source) Buffer(t Type) *Buffer {
+func (x *Source) Buffer(t Type) Buffer {
 	s := typeString(t)
 	v := x.v.CallRaw("addSourceBuffer", s)
-	return &Buffer{
-		v: wasm.Object(v),
-	}
+	return Buffer(v)
 }
 
 func (x *Source) CloseHandle(fn func()) {
@@ -563,7 +548,7 @@ func ArrayBufferInterfaceMake(dst msg.InputTaker, errorFunc func(error)) wasm.Ex
 	var b []byte
 
 	return func(this wasm.Value, args []wasm.Value) (wasm.Any, error) {
-		buf := wasm.View(args[0])
+		buf := wasm.Buffer(args[0]).View()
 
 		n := buf.Len()
 		// sometimes we get empty arrays
@@ -575,7 +560,7 @@ func ArrayBufferInterfaceMake(dst msg.InputTaker, errorFunc func(error)) wasm.Ex
 		}
 		b := b[:n]
 
-		buf.CopyTo(b)
+		buf.CopyToGo(b)
 
 		r := (*bytes.Reader)(&b)
 		in := msg.Input{

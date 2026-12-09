@@ -9,7 +9,6 @@ import (
 	"syscall/js"
 
 	"github.com/blitz-frost/errors"
-	"github.com/blitz-frost/io"
 	"github.com/blitz-frost/resource"
 )
 
@@ -58,107 +57,68 @@ func (x Bool) Get() bool {
 	return Value(x).Bool()
 }
 
+// Buffer represents a JS ArrayBuffer.
+type Buffer Object
+
+func (x Buffer) Len() int {
+	v := Object(x).Get("byteLength")
+	return v.Int()
+}
+
+func (x Buffer) View() Bytes {
+	v := bytesClass.NewRaw(x.Value())
+	return Bytes(v)
+}
+
+func (x Buffer) Value() Value {
+	return Value(x)
+}
+
 var bytesClass = ClassGet("Uint8Array")
 
-// Bytes mimics []byte using a JS Uint8Array as the underlying array.
-type Bytes struct {
-	v   Value
-	len int
-	cap int
-}
+// Bytes represents a JS Uint8Array.
+type Bytes Object
 
-func BytesOf(b []byte) Bytes {
-	x := BytesMake(len(b), cap(b))
-	x.CopyFrom(b)
-	return x
-}
-
-func BytesMake(length, capacity int) Bytes {
-	v := bytesClass.NewRaw(capacity)
-	return Bytes{Value(v), length, capacity}
-}
-
-func View(arrayBuffer Value) Bytes {
-	v := Value(bytesClass.NewRaw(arrayBuffer))
-	n := v.Length()
-	return Bytes{v, n, n}
-}
-
-func (x Bytes) Append(b []byte) Bytes {
-	length := len(b) + x.len
-	if length <= x.cap {
-		// have room in current array
-		v := x.v.Call("subarray", x.len, length)
-		js.CopyBytesToJS(v, b)
-		x.len = length
-		return x
-	}
-
-	// not enough room; allocate new array and copy everything into it
+func BytesMake(length int) Bytes {
 	v := bytesClass.NewRaw(length)
-	v.CallRaw("set", x.v)
-
-	sub := v.CallRaw("subarray", x.len)
-	js.CopyBytesToJS(sub, b)
-
-	return Bytes{Value(v), length, length}
+	return Bytes(v)
 }
 
-func (x Bytes) Cap() int {
-	return x.cap
+func (x Bytes) Buffer() Buffer {
+	v := Object(x).Get("buffer")
+	return Buffer(v)
 }
 
-func (x Bytes) CopyFrom(b []byte) int {
-	if len(b) > x.len {
-		b = b[:x.len]
-	}
-	return js.CopyBytesToJS(x.v, b)
+// Unlike Go conventions, the destination must be large enough to hold the source.
+func (x Bytes) CopyFrom(src Bytes, offset int) {
+	Object(x).CallRaw("set", src.Value(), offset)
 }
 
-func (x Bytes) CopyTo(b []byte) int {
-	if len(b) > x.len {
-		b = b[:x.len]
-	}
-	return js.CopyBytesToGo(b, x.v)
+func (x Bytes) CopyFromGo(b []byte) int {
+	return js.CopyBytesToJS(x.Value(), b)
+}
+
+func (x Bytes) CopyToGo(b []byte) int {
+	return js.CopyBytesToGo(b, x.Value())
 }
 
 func (x Bytes) Len() int {
-	return x.len
+	return x.Value().Length()
+}
+
+// Returns the byte offset in the underlying ArrayBuffer.
+func (x Bytes) Offset() int {
+	v := Object(x).Get("byteOffset")
+	return v.Int()
 }
 
 func (x Bytes) Slice(start, end int) Bytes {
-	v := x.v.Call("subarray", start)
-	return Bytes{v, end - start, x.cap - start}
+	v := Object(x).CallRaw("subarray", start, end)
+	return Bytes(v)
 }
 
 func (x Bytes) Value() Value {
-	return x.v.Call("subarray", 0, x.len)
-}
-
-// BytesReader wraps a Bytes object to function as an [io.Reader].
-// [Src] must be a valid Bytes value. It can be retrieved or exchanged when done, and will always be the remaining subslice of the initial data.
-type BytesReader struct {
-	Src Bytes
-}
-
-func (x *BytesReader) Read(b []byte) *io.Error {
-	n := x.Src.CopyTo(b)
-	x.Src = x.Src.Slice(n, x.Src.Len())
-	if n < len(b) {
-		return &io.Error{n, io.EOF}
-	}
-	return nil
-}
-
-// BytesWriter wraps a Bytes object to function as an [io.Writer].
-// [Dst] must be a valid Bytes value. It may be freely retrieved or exchanged when done writing to the current value.
-type BytesWriter struct {
-	Dst Bytes
-}
-
-func (x *BytesWriter) Write(b []byte) *io.Error {
-	x.Dst = x.Dst.Append(b)
-	return nil
+	return Value(x)
 }
 
 var catchNew = Function(Global.Get("goCatchNew"))
@@ -361,6 +321,34 @@ func (x *Indirect) Set(fn Executor) {
 	x._mux.Lock()
 	x._fn = fn
 	x._mux.Unlock()
+}
+
+// Unlike js.Error, this type attempts to include the stacktrace in its Error() result.
+type Error Object
+
+func (x Error) Error() string {
+	o := "JavaScript error: " + x.Message()
+
+	if stack := x.Stack(); stack != "" {
+		o += "\n\n" + stack
+	}
+
+	return o
+}
+
+func (x Error) Message() string {
+	return Object(x).Get("message").String()
+}
+
+func (x Error) Stack() string {
+	v := Object(x).Get("stack")
+
+	// check first, since this is not a standard property (yet)
+	if v.IsUndefined() {
+		return ""
+	}
+
+	return v.String()
 }
 
 type Executor func(Value, []Value) (Any, error)
@@ -605,17 +593,6 @@ type Type = js.Type
 
 type Value = js.Value
 
-func Copy(dst Bytes, src Bytes) {
-	// clip overflow
-	if src.len > dst.len {
-		src.len = dst.len
-	}
-
-	v := src.v.Call("subarray", 0, src.len)
-
-	dst.v.Call("set", v)
-}
-
 var eventLoopWait = Export(func(this Value, args []Value) (Any, error) {
 	p := resource.Pointer(args[0].Int())
 	ch := p.Get().(chan struct{})
@@ -663,7 +640,7 @@ func Print(v Value) {
 
 func catch(result Value) (Value, error) {
 	if result.Index(0).Bool() {
-		return Value{}, js.Error{result.Index(1)}
+		return Value{}, Error(result.Index(1))
 	}
 	return result.Index(1), nil
 }
